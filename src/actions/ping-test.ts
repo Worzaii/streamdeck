@@ -4,14 +4,30 @@ import {
   KeyDownEvent,
   SingletonAction,
   WillAppearEvent,
+  WillDisappearEvent,
 } from "@elgato/streamdeck";
-import WebSocket from "ws";
 import { websocketManager } from "../websocket/websocket-manager";
 
 type ButtonPressSettings = {
   websocketUrl?: string;
   websocketMessage?: string;
+  responseMode?: "message" | "json" | "none";
 };
+
+function getResponseTitle(
+  response: any,
+  responseMode?: string,
+): string | undefined {
+  if (responseMode === "none") {
+    return undefined;
+  }
+
+  if (responseMode === "json") {
+    return JSON.stringify(response.data ?? response, null, 2);
+  }
+
+  return response.message;
+}
 
 @action({ UUID: "net.werzaire.wsclient.ping-test" })
 export class PingTest extends SingletonAction<ButtonPressSettings> {
@@ -19,56 +35,49 @@ export class PingTest extends SingletonAction<ButtonPressSettings> {
     ev: WillAppearEvent<ButtonPressSettings>,
   ): Promise<void> {
     streamDeck.logger.info("PingTest action appeared");
-    if (websocketManager.connected) {
-      await ev.action.setTitle("Online");
-    } else {
-      await ev.action.setTitle("Offline");
+    if (ev.action.isKey()) {
+      await websocketManager.registerVisibleAction(ev.action);
     }
+  }
+  override async onWillDisappear(
+    ev: WillDisappearEvent<ButtonPressSettings>,
+  ): Promise<void> {
+    websocketManager.unregisterVisibleAction(ev.action.id);
   }
 
   override async onKeyDown(
     ev: KeyDownEvent<ButtonPressSettings>,
   ): Promise<void> {
     streamDeck.logger.info("Button pressed");
+    try {
+      const response = await websocketManager.sendRequest({ action: "ping" });
 
-    const websocketUrl = "ws://localhost:3000";
-    const action = { action: "ping" };
-    const websocketMessage = JSON.stringify(action);
-
-    const ws = new WebSocket(websocketUrl);
-
-    ws.on("open", () => {
-      streamDeck.logger.info("WebSocket connected");
-
-      ws.send(websocketMessage);
-    });
-
-    ws.on("message", async (data) => {
-      const response = data.toString();
-      const jsonResponse = JSON.parse(response);
-
-      streamDeck.logger.info(`Received response: ${response}`);
-
-      await ev.action.setTitle(jsonResponse.message);
-      setTimeout(() => {
-        if (websocketManager.connected) {
-          ev.action.setTitle("Online");
-        } else {
-          ev.action.setTitle("Offline");
-        }
-      }, 5000);
+      if (!response.success) {
+        await ev.action.showAlert();
+        await this.showResponseFeedback(ev, response);
+        return;
+      }
 
       await ev.action.showOk();
-    });
-
-    ws.on("error", async (error) => {
-      streamDeck.logger.error(`WebSocket error: ${error.message}`);
-
+      await this.showResponseFeedback(ev, response);
+    } catch {
       await ev.action.showAlert();
-    });
+    }
+  }
 
-    ws.on("close", () => {
-      streamDeck.logger.info("WebSocket connection closed");
-    });
+  private async showResponseFeedback(
+    ev: KeyDownEvent<ButtonPressSettings>,
+    response: any,
+  ): Promise<void> {
+    const responseTitle = getResponseTitle(
+      response,
+      ev.payload.settings.responseMode,
+    );
+
+    if (!responseTitle) {
+      return;
+    }
+
+    await websocketManager.showTemporaryTitle(ev.action, responseTitle);
   }
 }

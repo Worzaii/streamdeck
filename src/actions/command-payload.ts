@@ -4,6 +4,7 @@ import {
   KeyDownEvent,
   SingletonAction,
   WillAppearEvent,
+  WillDisappearEvent,
 } from "@elgato/streamdeck";
 import { websocketManager } from "../websocket/websocket-manager";
 
@@ -45,12 +46,12 @@ export class CommandPayload extends SingletonAction<ButtonPressSettings> {
   override async onWillAppear(
     ev: WillAppearEvent<ButtonPressSettings>,
   ): Promise<void> {
-    streamDeck.logger.info("CommandPayload action appeared");
-    if (websocketManager.connected) {
-      await ev.action.setTitle("Online");
-    } else {
-      await ev.action.setTitle("Offline");
+    if (ev.action.isKey()) {
+      await websocketManager.registerVisibleAction(ev.action);
     }
+  }
+  override onWillDisappear(ev: WillDisappearEvent<ButtonPressSettings>): void {
+    websocketManager.unregisterVisibleAction(ev.action.id);
   }
 
   override async onKeyDown(
@@ -68,29 +69,30 @@ export class CommandPayload extends SingletonAction<ButtonPressSettings> {
 
       if (!response.success) {
         await ev.action.showAlert();
+        await this.showResponseFeedback(ev, response);
         return;
       }
 
       await ev.action.showOk();
-
-      const responseTitle = getResponseTitle(
-        response,
-        ev.payload.settings.responseMode,
-      );
-
-      if (responseTitle) {
-        await ev.action.setTitle(responseTitle);
-
-        setTimeout(() => {
-          if (websocketManager.connected) {
-            ev.action.setTitle("Online");
-          } else {
-            ev.action.setTitle("Offline");
-          }
-        }, 5000);
-      }
+      await this.showResponseFeedback(ev, response);
     } catch (error) {
       await ev.action.showAlert();
     }
+  }
+
+  private async showResponseFeedback(
+    ev: KeyDownEvent<ButtonPressSettings>,
+    response: any,
+  ): Promise<void> {
+    const responseTitle = getResponseTitle(
+      response,
+      ev.payload.settings.responseMode,
+    );
+
+    if (!responseTitle) {
+      return;
+    }
+
+    await websocketManager.showTemporaryTitle(ev.action, responseTitle);
   }
 }
